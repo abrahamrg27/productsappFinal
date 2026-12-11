@@ -1,0 +1,137 @@
+services:
+  nats-server:
+    image: nats:latest
+    container_name: nats-server
+    ports:
+      - "4222:4222"
+      - "8222:8222"
+
+  auth-db:
+    image: mongo:7
+    container_name: auth-db
+    command: ["--replSet", "rs0", "--bind_ip_all"]
+    ports:
+      - "27017:27017"
+    volumes:
+      - auth-mongo-data:/data/db
+    healthcheck:
+      test: >
+        mongosh --eval '
+          try { rs.status(); }
+          catch (err) { rs.initiate({_id: "rs0", members: [{_id: 0, host: "auth-db:27017"}]}); }
+        '
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  orders-db:
+    image: postgres:16-alpine
+    container_name: orders-db
+    restart: always
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${ORDERS_DB_PASSWORD:-123456}
+      POSTGRES_DB: ordersdb
+    ports:
+      - "5433:5432"
+    volumes:
+      - ./orders-ms/postgres:/var/lib/postgresql/data
+
+  client-gateway:
+    build: ./client-gateway
+    container_name: client-gateway
+    ports:
+      - "3000:3000"
+    env_file:
+      - ./client-gateway/.env
+    environment:
+      NATS_SERVERS: nats://nats-server:4222
+    volumes:
+      - ./client-gateway/src:/usr/src/app/src
+    depends_on:
+      - nats-server
+
+  auth-ms:
+    build: ./auth-ms
+    container_name: auth-ms
+    env_file:
+      - ./auth-ms/.env
+    environment:
+      NATS_SERVERS: nats://nats-server:4222
+      DATABASE_URL: mongodb://auth-db:27017/AuthDB?replicaSet=rs0&directConnection=true
+    volumes:
+      - ./auth-ms/src:/usr/src/app/src
+    depends_on:
+      auth-db:
+        condition: service_healthy
+      nats-server:
+        condition: service_started
+
+  products-ms:
+    build: ./products-ms
+    container_name: products-ms
+    env_file:
+      - ./products-ms/.env
+    environment:
+      NATS_SERVERS: nats://nats-server:4222
+    volumes:
+      - ./products-ms/src:/usr/src/app/src
+      - ./products-ms/prisma:/usr/src/app/prisma
+    depends_on:
+      - nats-server
+
+  orders-ms:
+    build: ./orders-ms
+    container_name: orders-ms
+    env_file:
+      - ./orders-ms/.env
+    environment:
+      NATS_SERVERS: nats://nats-server:4222
+      DATABASE_URL: postgresql://postgres:123456@orders-db:5432/ordersdb?schema=public
+    volumes:
+      - ./orders-ms/src:/usr/src/app/src
+    depends_on:
+      - orders-db
+      - nats-server
+
+  payments-ms:
+    build: ./payments-ms
+    container_name: payments-ms
+    ports:
+      - "3012:3012"
+    env_file:
+      - ./payments-ms/.env
+    environment:
+      NATS_SERVERS: nats://nats-server:4222
+    volumes:
+      - ./payments-ms/src:/usr/src/app/src
+    depends_on:
+      - nats-server
+
+  mailer-ms:
+    build: ./mailer-ms
+    container_name: mailer-ms
+    env_file:
+      - ./mailer-ms/.env
+    environment:
+      NATS_SERVERS: nats://nats-server:4222
+    volumes:
+      - ./mailer-ms/src:/usr/src/app/src
+    depends_on:
+      - nats-server
+
+  clients-ms:
+    build: ./clients-ms
+    container_name: clients-ms
+    env_file:
+      - ./clients-ms/.env
+    environment:
+      NATS_SERVERS: nats://nats-server:4222
+    volumes:
+      - ./clients-ms/src:/usr/src/app/src
+      - ./clients-ms/prisma:/usr/src/app/prisma
+    depends_on:
+      - nats-server
+
+volumes:
+  auth-mongo-data:
